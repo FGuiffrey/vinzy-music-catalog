@@ -1,0 +1,35 @@
+name: Vérification des années sur Hugging Face
+on:
+  push:
+    branches: [m1-huggingface]
+    paths: ['*.py', 'signature.mjs', '.github/workflows/validation.yml']
+permissions:
+  contents: read
+concurrency: vinzy-years-validation
+jobs:
+  simulation:
+    if: github.event.repository.private == false && github.repository == 'FGuiffrey/vinzy-music-catalog' && github.actor_id == '22646126'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest -v
+      - name: Vérifier une signature jetable sur données fictives
+        run: |
+          python3 test_catalog.py --fixture "$RUNNER_TEMP/example"
+          node signature.mjs test "$RUNNER_TEMP/example"
+      - name: Contrôler le socle de décembre sans publication
+        env:
+          TMPDIR: ${{ runner.temp }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          python3 -m pip install --no-cache-dir --only-binary=:all: pyarrow==21.0.0
+          python3 -u remote_trial.py --bootstrap --date 20261201
+      - name: Signaler une erreur de contrôle
+        if: failure()
+        run: echo "::error::Vérification suspendue. La dernière version valide est conservée."
+      - name: Libérer les fichiers de test
+        if: always()
+        run: rm -rf -- "$RUNNER_TEMP/example"
