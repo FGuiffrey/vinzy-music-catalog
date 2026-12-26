@@ -84,7 +84,7 @@ def index(rows, size):
         codes[key] = year - 1798 if valid else 1
         known += valid
         count += 1
-    require(codes[-1], "last id missing")
+
     return values, count, known, hashlib.sha256(MAGIC + codes).hexdigest()
 
 
@@ -109,6 +109,8 @@ def compare(date):
                 values, count, known, fingerprint = index(rows, size)
                 tables.append(values)
                 print("masters", count, "known", known, "index", fingerprint)
+                print("last id present", values[-1] != -1)
+                ok &= values[-1] != -1
                 ok &= (count, known) == (expected, usable)
                 if date == "20261201":
                     ok &= fingerprint == DECEMBER
@@ -119,13 +121,18 @@ def compare(date):
         finally:
             print(source, "temporary directory removed", not Path(folder).exists())
     if len(tables) == 2:
-        missing = changed = 0
+        missing = changed = hf_only = lost_known = different_known = 0
         for a, b in zip(*tables, strict=True):
             if a != b:
                 if -1 in (a, b):
                     missing += 1
+                    hf_only += b == -1
+                    lost_known += b == -1 and 1800 <= a <= 2026
                 else:
                     changed += 1
+                    different_known += 1800 <= a <= 2026 or 1800 <= b <= 2026
+        print("HF only", hf_only, "Kaggle only", missing - hf_only,
+              "usable HF only", lost_known, "usable year differences", different_known)
         print("id differences", missing, "year differences", changed)
         ok &= missing == changed == 0
     require(ok and len(tables) == 2, "comparison failed")
