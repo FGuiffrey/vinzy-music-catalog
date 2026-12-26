@@ -1,0 +1,7 @@
+__pycache__/
+*.gz
+*.xml
+*.pem
+*.sig
+discogs_*
+manifest.json

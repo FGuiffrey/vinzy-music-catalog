@@ -1,0 +1,34 @@
+name: Simulation du catalogue des années
+on:
+  push:
+    branches: [simulation-m1]
+
+permissions:
+  contents: read
+concurrency: vinzy-years-simulation
+jobs:
+  simulation:
+    if: github.repository == 'FGuiffrey/vinzy-music-catalog' && github.actor_id == '22646126'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Tester sur données fictives
+        run: python3 -m unittest -v
+      - name: Contrôler les archives de novembre et décembre 2026 et simuler le remplacement
+        run: |
+          export TMPDIR="$RUNNER_TEMP/simulation"
+          mkdir "$TMPDIR"
+          time python3 simulate.py --current 20261201 --stage "$TMPDIR/candidate"
+      - name: Vérifier l’index de référence et la signature temporaire
+        run: |
+          cd "$RUNNER_TEMP/simulation/candidate"
+          jq -e '.date == "20261201" and .known == 2444099 and .masters == 2619228 and .index.sha256 == "8d7ac798a1375c0aa959f149ed43542517f071adcd5211db306072a69f63f02b"' manifest.json
+          node "$GITHUB_WORKSPACE/signature.mjs" test .
+      - name: Nettoyer les fichiers de la simulation
+        if: always()
+        run: |
+          rm -rf -- "$RUNNER_TEMP/simulation"
+          test ! -e "$RUNNER_TEMP/simulation"
