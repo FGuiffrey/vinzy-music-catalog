@@ -1,0 +1,23 @@
+name: Masters CC0 - contrôle des conversions
+on:
+  push:
+    branches: [m1-cross-202612]
+permissions:
+  contents: read
+jobs:
+  compare:
+    if: github.event.repository.private == false && github.repository == 'FGuiffrey/vinzy-music-catalog' && github.actor_id == '22646126'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        month: ['20261101', '20261201']
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --no-cache-dir --only-binary=:all: pyarrow==21.0.0
+      - run: python3 -u cross.py ${{ matrix.month }}
+        env:
+          TMPDIR: ${{ runner.temp }}
