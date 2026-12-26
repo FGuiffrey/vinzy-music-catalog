@@ -1,0 +1,71 @@
+name: Première édition des années
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/first-release.yml']
+permissions: {}
+concurrency: vinzy-years-first
+env:
+  TMPDIR: /tmp
+jobs:
+  prepare:
+    if: github.repository == 'FGuiffrey/vinzy-music-catalog' && github.event.repository.private == false && github.actor_id == '22646126' && github.event.before == '096e3c71e52163635851f3e325555d3739c64fa5' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest -v
+      - name: Préparer le socle de référence
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          python3 -m pip install --no-cache-dir --only-binary=:all: pyarrow==21.0.0
+          python3 first_edition.py prepare "$RUNNER_TEMP/edition"
+      - name: Déposer les deux fichiers en brouillon
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 release_first.py stage "$RUNNER_TEMP/edition"
+      - if: always()
+        run: rm -rf -- "$RUNNER_TEMP/edition"
+  publication:
+    needs: prepare
+    if: github.ref == 'refs/heads/main' && github.run_attempt == 1
+    environment: catalogue-publication
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Vérifier la première édition avant signature
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 release_first.py retrieve "$RUNNER_TEMP/edition"
+      - name: Signer le manifeste vérifié
+        env:
+          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+        run: node signature.mjs sign "$RUNNER_TEMP/edition"
+      - name: Vérifier la signature et les trois fichiers puis publier
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 release_first.py publish "$RUNNER_TEMP/edition"
+      - name: Relire anonymement et comparer
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          for wait in 0 5 15 30; do
+            sleep "$wait"
+            if python3 first_edition.py compare-public "$RUNNER_TEMP/edition"; then exit 0; fi
+          done
+          exit 1
+      - if: always()
+        run: rm -rf -- "$RUNNER_TEMP/edition"
