@@ -1,0 +1,29 @@
+name: Contrôle sur données fictives
+on:
+  push:
+    branches: [controle-m0-bis]
+
+permissions: {}
+
+jobs:
+  verification:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Vérifier une signature temporaire et détecter une modification
+        run: |
+          node <<'JS'
+          const { generateKeyPairSync, sign, verify } = require('node:crypto')
+          const { gzipSync, gunzipSync } = require('node:zlib')
+          const assert = require('node:assert/strict')
+          const { privateKey, publicKey } = generateKeyPairSync('ed25519')
+          const sample = Buffer.from('exemple-fictif,1973')
+          const data = gzipSync(sample)
+          const signature = sign(null, data, privateKey)
+          assert(verify(null, data, publicKey, signature))
+          assert.deepEqual(gunzipSync(data), sample)
+          data[0] ^= 1
+          assert(!verify(null, data, publicKey, signature))
+          JS
+      - name: Vérifier l’accès à l’index public sans télécharger de catalogue
+        run: curl --fail --silent --show-error --location --proto '=https' --max-time 30 --output /dev/null https://data.discogs.com/
