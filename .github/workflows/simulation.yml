@@ -8,8 +8,8 @@ permissions:
 concurrency: vinzy-years-simulation
 jobs:
   simulation:
-    if: github.repository == 'FGuiffrey/vinzy-music-catalog' && github.actor_id == '22646126'
-    runs-on: ubuntu-latest
+    if: github.event.repository.private == false && github.repository == 'FGuiffrey/vinzy-music-catalog' && github.actor_id == '22646126'
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -25,12 +25,29 @@ jobs:
           python3 simulate.py --source "$TMPDIR/source" --current 20261201 --stage "$TMPDIR/example"
           node signature.mjs test "$TMPDIR/example"
       - name: Contrôler les archives réelles sur demande explicite
-        if: startsWith(github.event.head_commit.message, '[exports-discogs]')
+        if: github.run_attempt == 1 && startsWith(github.event.head_commit.message, '[exports-discogs]')
         run: |
           export TMPDIR="$RUNNER_TEMP/simulation"
-          time python3 simulate.py --current 20261201 --stage "$TMPDIR/candidate"
+          mkdir "$TMPDIR/exports"
+          python3 - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from years import download, checksum, MAX_SOURCE
+          target = Path(os.environ["TMPDIR"]) / "exports"
+          for date, digest in [
+              ("20261101", "75eb03aeb1d03a07797ffdcb57a4b81c87cf10955353c800fa7b6bc86aac1d67"),
+              ("20261201", "4243b6d393133f3c0867c5cd74cbae950140d20c9c08bd9be5c465ab099e40fb"),
+          ]:
+              sums = f"discogs_{date}_CHECKSUM.txt"
+              masters = f"discogs_{date}_masters.xml.gz"
+              download(sums, target, 65536)
+              if checksum(target / sums, masters) != digest:
+                  raise SystemExit("Somme différente de la référence")
+              download(masters, target, MAX_SOURCE)
+          PYTHON
+          time python3 simulate.py --source "$TMPDIR/exports" --current 20261201 --stage "$TMPDIR/candidate"
       - name: Vérifier l’index de référence et la signature temporaire
-        if: startsWith(github.event.head_commit.message, '[exports-discogs]')
+        if: github.run_attempt == 1 && startsWith(github.event.head_commit.message, '[exports-discogs]')
         run: |
           cd "$RUNNER_TEMP/simulation/candidate"
           jq -e '.date == "20261201" and .known == 2444099 and .masters == 2619228 and .index.sha256 == "8d7ac798a1375c0aa959f149ed43542517f071adcd5211db306072a69f63f02b"' manifest.json

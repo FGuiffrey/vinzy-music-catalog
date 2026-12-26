@@ -34,9 +34,10 @@ def parse_date(value):
 def download(name, directory, limit):
     url = BASE + name[8:12] + "%2F" + name
     subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location",
-                    "--proto", "=https", "--retry", "2", "--connect-timeout", "20",
+                    "--proto", "=https", "--retry", "0", "--connect-timeout", "20",
                     "--max-time", "1200", "--max-filesize", str(limit),
                     "--user-agent", "VinzyCatalog/0.1 (+https://github.com/FGuiffrey/vinzy-music-catalog)",
+                    "--write-out", "HTTP %{http_code} %{content_type} %{time_total}s\n",
                     "-o", str(directory / name), url], check=True)
 
 
