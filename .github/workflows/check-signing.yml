@@ -1,0 +1,41 @@
+# Contrôle ponctuel de la signature sur une donnée fictive, sans lecture du dépôt.
+name: Vérifier la clé du catalogue
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/check-signing.yml']
+permissions: {}
+jobs:
+  verify:
+    if: github.repository == 'FGuiffrey/vinzy-music-catalog' && github.event.repository.private == false && github.ref == 'refs/heads/main' && github.actor_id == '22646126' && github.event.before == '758cfa27373bebaee17729012b440f13fbf458d7'
+    environment: catalogue-publication
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Contrôler la paire de clés sans conserver la signature
+        env:
+          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+        run: |
+          node <<'JS'
+          const {createPrivateKey, createPublicKey, sign, verify} = require('node:crypto')
+          const assert = require('node:assert/strict')
+          try {
+            const secret = createPrivateKey(process.env.CATALOG_SIGNING_KEY)
+            delete process.env.CATALOG_SIGNING_KEY
+            assert.equal(secret.asymmetricKeyType, "ed25519")
+            const publicKey = createPublicKey({
+              format: 'jwk',
+              key: {kty:'OKP', crv:'Ed25519',
+                x:Buffer.from('wl7iSh/7/BPHNg46xeMpkm8vvvWSLaERapg1oDE2vaw=', 'base64').toString('base64url')}
+            })
+            const sample = Buffer.from('{"format":0,"purpose":"Vinzy M1 key check"}')
+            const proof = sign(null, sample, secret)
+            assert(verify(null, sample, publicKey, proof))
+            sample[0] ^= 1
+            assert(!verify(null, sample, publicKey, proof))
+            console.log("Contrôle réussi sur donnée fictive.")
+          } catch {
+            console.error("::error::Échec du contrôle de la signature.")
+            process.exitCode = 1
+          }
+          JS
