@@ -17,12 +17,20 @@ jobs:
           persist-credentials: false
       - name: Tester sur données fictives
         run: python3 -m unittest -v
-      - name: Contrôler les archives de novembre et décembre 2026 et simuler le remplacement
+      - name: Simuler deux mois fictifs sans accès à Discogs
         run: |
           export TMPDIR="$RUNNER_TEMP/simulation"
           mkdir "$TMPDIR"
+          python3 test_catalog.py --months "$TMPDIR/source"
+          python3 simulate.py --source "$TMPDIR/source" --current 20261201 --stage "$TMPDIR/example"
+          node signature.mjs test "$TMPDIR/example"
+      - name: Contrôler les archives réelles sur demande explicite
+        if: startsWith(github.event.head_commit.message, '[exports-discogs]')
+        run: |
+          export TMPDIR="$RUNNER_TEMP/simulation"
           time python3 simulate.py --current 20261201 --stage "$TMPDIR/candidate"
       - name: Vérifier l’index de référence et la signature temporaire
+        if: startsWith(github.event.head_commit.message, '[exports-discogs]')
         run: |
           cd "$RUNNER_TEMP/simulation/candidate"
           jq -e '.date == "20261201" and .known == 2444099 and .masters == 2619228 and .index.sha256 == "8d7ac798a1375c0aa959f149ed43542517f071adcd5211db306072a69f63f02b"' manifest.json

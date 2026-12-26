@@ -17,15 +17,30 @@ from simulate import Simulation, compare, read_checked
 SAMPLE = '<master id="2"><title>Non diffusé</title><year>1973</year></master>'
 
 
+def synthetic_source(source, date, content):
+    archive = source / f"discogs_{date}_masters.xml.gz"
+    xml = f"<masters>{content}</masters>"
+    archive.write_bytes(gzip.compress(xml.encode(), mtime=0))
+    digest = describe(archive.read_bytes())["sha256"]
+    (source / f"discogs_{date}_CHECKSUM.txt").write_text(f"{digest}  {archive.name}\n")
+
+
+def synthetic_months(folder):
+    folder.mkdir()
+    # Une année corrigée, une année récupérée et un identifiant supprimé.
+    common = "".join(f'<master id="{i}"><year>{1950 + i % 70}</year></master>'
+                     for i in range(1, 2001))
+    first = common + '<master id="2001"><year>1979</year></master><master id="2002"/><master id="2003"/>'
+    second = common + '<master id="2001"><year>1980</year></master><master id="2002"><year>1967</year></master><master id="2004"/>'
+    synthetic_source(folder, "20261101", first)
+    synthetic_source(folder, "20261201", second)
+
+
 def fixture(dest, month=1, content=SAMPLE):
     date = f"2024{month:02}01"
     with tempfile.TemporaryDirectory() as work:
         source = Path(work)
-        xml = f"<masters>{content}</masters>"
-        archive = source / f"discogs_{date}_masters.xml.gz"
-        archive.write_bytes(gzip.compress(xml.encode(), mtime=0))
-        digest = describe(archive.read_bytes())["sha256"]
-        (source / f"discogs_{date}_CHECKSUM.txt").write_text(f"{digest}  {archive.name}\n")
+        synthetic_source(source, date, content)
         return build(date, dest, source)
 
 
@@ -39,6 +54,16 @@ class CatalogTests(unittest.TestCase):
         releases = self.root / "releases"
         releases.mkdir()
         self.session = Simulation(releases)
+
+    def test_two_synthetic_months(self):
+        source = self.root / "source"
+        synthetic_months(source)
+        build("20261101", self.first, source)
+        build("20261201", self.second, source)
+        report = compare(self.first, self.second)
+        self.assertEqual(report["alerts"], [])
+        self.assertEqual(report["changes"], dict(added=1, removed=1, gained=1,
+                                                lost=0, corrected=1, decades=1))
 
     def test_exact_key_unknown_holes_and_privacy(self):
         data = SAMPLE + '<master id="1"/><master id="4"><year>2025</year></master>' \
@@ -205,7 +230,9 @@ class CatalogTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--fixture":
+    if len(sys.argv) == 3 and sys.argv[1] == "--months":
+        synthetic_months(Path(sys.argv[2]))
+    elif len(sys.argv) == 3 and sys.argv[1] == "--fixture":
         fixture(Path(sys.argv[2]))
     else:
         unittest.main()
