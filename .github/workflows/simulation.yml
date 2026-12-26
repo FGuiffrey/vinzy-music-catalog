@@ -9,7 +9,7 @@ concurrency: vinzy-years-simulation
 jobs:
   simulation:
     if: github.event.repository.private == false && github.repository == 'FGuiffrey/vinzy-music-catalog' && github.actor_id == '22646126'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
