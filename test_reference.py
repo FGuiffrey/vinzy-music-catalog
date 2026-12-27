@@ -63,6 +63,17 @@ class Reference(unittest.TestCase):
         self.assertEqual(len(self.requests), 4)
         self.assertEqual({p.name: p.read_bytes() for p in self.dest.iterdir()}, self.payload)
 
+    def test_wrong_pinned_tag_fails_before_download(self):
+        with patch.object(reference, "receive") as read:
+            def metadata(opener, url, limit, output):
+                self.assertTrue(url.endswith("/releases/tags/years-v1-20240301"))
+                output.write(json.dumps(self.release).encode())
+            read.side_effect = metadata
+            with self.assertRaises(ValueError):
+                reference.download_reference(self.dest, expected_tag="years-v1-20240301")
+            read.assert_called_once()
+            self.assert_clean()
+
     def test_invalid_signature_stops_before_archive(self):
         with self.assertRaises(subprocess.CalledProcessError):
             reference.download_reference(self.dest)

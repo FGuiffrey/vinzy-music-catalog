@@ -75,16 +75,21 @@ def release_files(release):
     return tag, date, sizes
 
 
-def download_reference(folder):
+def download_reference(folder, expected_tag=None):
     """Crée un dossier neuf après vérification. Toute erreur suspend la simulation."""
     remote_only()
     require(not folder.exists() and not folder.is_symlink(), "Destination déjà occupée")
     opener = urllib.request.build_opener(GitHubRedirects())
     with TemporaryDirectory(dir=folder.parent) as temp:
         meta = Path(temp) / "latest.json"
+        endpoint = LATEST
+        if expected_tag is not None:
+            require(re.fullmatch(r"years-v1-[0-9]{8}", expected_tag), "Version demandée invalide")
+            endpoint = f"https://api.github.com/repos/{REPO}/releases/tags/{expected_tag}"
         with meta.open("xb") as output:
-            receive(opener, LATEST, 256 * 1024, output)
+            receive(opener, endpoint, 256 * 1024, output)
         tag, date, sizes = release_files(json.loads(meta.read_text(), object_pairs_hook=unique_fields))
+        require(expected_tag is None or tag == expected_tag, "Version demandée différente")
         base = f"https://github.com/{REPO}/releases/download/{tag}/"
         stage = Path(temp) / "reference"
         stage.mkdir()
