@@ -68,6 +68,25 @@ def availability(today):
     return "waiting"
 
 
+def missing_months(previous, target):
+    first, last = parse_date(previous), parse_date(target)
+    count = (last.year - first.year) * 12 + last.month - first.month
+    require(1 <= count <= 12, "Rattrapage hors limite")
+    return [f"{i // 12:04d}{i % 12 + 1:02d}"
+            for i in range(first.year * 12 + first.month, first.year * 12 + first.month + count - 1)]
+
+
+def intermediates(previous, target):
+    months = missing_months(previous, target)
+    if not months:
+        return
+    tags = hub.read_tags(hub.metadata)
+    for month in months:
+        date = hub.unique(t["name"] for t in tags if re.fullmatch(month + "[0-9]{2}", t["name"]))
+        parse_date(date)
+        yield hub.resolve_tag(date, tags, hub.metadata)
+
+
 def prepare(dest, today):
     with TemporaryDirectory(dir=dest.parent) as work:
         root = Path(work)
@@ -82,13 +101,29 @@ def prepare(dest, today):
         snapshot = hub.latest_after(previous, today)
         if snapshot is None:
             return "late"
-        result = trial(session, snapshot.date, lambda _: snapshot, hub.fetch)
+        history = []
+
+        def bridge():
+            # Rejouer uniquement sur alerte. Conserver les preuves pour les contrôles sans PyArrow.
+            for source in intermediates(previous, snapshot.date):
+                step = trial(session, source.date, lambda _: source, hub.fetch)
+                require(step["status"] == "installed", "Étape intermédiaire refusée")
+                session.protected.add(source.date)
+                history.append(source.date)
+
+        result = trial(session, snapshot.date, lambda _: snapshot, hub.fetch, bridge=bridge)
+        require(not history or result["status"] == "installed", "Dernier mois non validé")
         if result["status"] == "unchanged":
             return "late" if snapshot.date[:6] < today.strftime("%Y%m") else "unchanged"
         if result["status"] != "installed":
             print(json.dumps(result, sort_keys=True))
             raise ValueError("Édition refusée, dernière version conservée")
         require(not dest.exists() and not dest.is_symlink(), "Destination occupée")
+        if history:
+            proofs = root / snapshot.date / "history"
+            proofs.mkdir()
+            for date in history:
+                (root / date).rename(proofs / date)
         (root / snapshot.date).rename(dest)
         print(json.dumps(result, sort_keys=True))
         if snapshot.date[:6] < today.strftime("%Y%m"):
@@ -98,10 +133,33 @@ def prepare(dest, today):
 
 def validate(folder, previous, signed=False):
     """Revalidation indépendante sur le runner sans PyArrow, avant toute signature."""
+    history = folder / "history"
+    require(not folder.is_symlink() and not history.is_symlink(), "Lien inattendu")
+    old, _ = read_checked(previous)
+    if history.exists():
+        require(history.is_dir(), "Historique invalide")
+        source = hub.latest_after(old["date"], dt.datetime.now(dt.timezone.utc).date())
+        require(source is not None, "Édition retirée")
+        dates = set()
+        for step in intermediates(old["date"], source.date):
+            candidate = history / step.date
+            validate_step(candidate, previous, False, source=step)
+            dates.add(step.date)
+            previous = candidate
+        require(dates and {p.name for p in history.iterdir()} == dates, "Historique incomplet")
+        return validate_step(folder, previous, signed, source=source, history=True)
+    return validate_step(folder, previous, signed)
+
+
+def validate_step(folder, previous, signed, source=None, history=False):
     names = {MANIFEST, ASSET} | ({SIGNATURE} if signed else set())
+    if history:
+        names.add("history")
     require(not folder.is_symlink() and {p.name for p in folder.iterdir()} == names,
             "Lot inattendu")
     for p in folder.iterdir():
+        if history and p.name == "history":
+            continue
         require(not p.is_symlink() and p.is_file() and 0 < p.stat().st_size <= LIMITS[p.name],
                 "Ressource invalide")
     old, _ = read_checked(previous)
@@ -118,7 +176,8 @@ def validate(folder, previous, signed=False):
             "Archive non canonique")
     report = compare(previous, folder)
     require(not report["alerts"] and not report["unchanged"], "Revue nécessaire ou doublon")
-    source = hub.latest_after(old["date"], dt.datetime.now(dt.timezone.utc).date())
+    if source is None:
+        source = hub.latest_after(old["date"], dt.datetime.now(dt.timezone.utc).date())
     require(source is not None and source.date == info["date"], "Édition dépassée ou retirée")
     require(info["masters"] == source.records and info["sourceSHA256"] == source.sha256 and
             info["origin"] == dict(provider="huggingface", license="cc0-1.0",
@@ -209,7 +268,12 @@ def already_published(previous, folder):
     # Le changement de visibilité peut réussir avant une interruption de la réponse.
     if read_checked(previous)[0]["date"] != read_checked(folder)[0]["date"]:
         return False
-    require({p.name for p in folder.iterdir()} == set(LIMITS), "Lot différent")
+    names = set(LIMITS)
+    require({p.name for p in previous.iterdir()} == names, "Lot public différent")
+    history = folder / "history"
+    if history.is_dir() and not history.is_symlink():
+        names.add("history")
+    require({p.name for p in folder.iterdir()} == names, "Lot différent")
     for name, limit in LIMITS.items():
         path = folder / name
         require(not path.is_symlink() and path.is_file() and path.stat().st_size <= limit
