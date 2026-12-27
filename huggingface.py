@@ -4,6 +4,7 @@ import json
 import os
 import re
 import urllib.request
+from functools import lru_cache
 from http.client import HTTPException
 from typing import Optional
 from urllib.parse import urlsplit
@@ -23,26 +24,70 @@ HOSTS = {"huggingface.co", "us.aws.cdn.hf.co", "cas-bridge.xethub.hf.co", "cdn-l
          "cdn-lfs.hf.co", "cdn-lfs-us-1.hf.co", "cdn-lfs-eu-1.hf.co"}
 
 
-def check_url(url):
+DIRECTORY = "https://huggingface.co/.well-known/meta.json"
+DIRECTORY_LIMIT = 128 * 1024
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        raise ValueError("Redirection de l’annuaire refusée")
+
+
+def download_domain(host):
+    return (len(host) <= 253 and host.endswith((".hf.co", ".huggingface.co"))
+            and all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                    for part in host.split(".")))
+
+
+@lru_cache(maxsize=1)
+def listed_hosts():
+    """Un seul annuaire par processus, sans redirection ni persistance."""
+    remote_only()
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(DIRECTORY, timeout=10) as response:
+            require(response.status == 200 and response.url == DIRECTORY, "Annuaire inattendu")
+            body = response.read(DIRECTORY_LIMIT + 1)
+        require(len(body) <= DIRECTORY_LIMIT, "Annuaire trop grand")
+        data = json.loads(body.decode("utf-8"), object_pairs_hook=unique_fields)
+        require(isinstance(data, dict), "Annuaire invalide")
+        hosts = set()
+        for key in ("cdnDomains", "lfsDomains"):
+            entries = data.get(key, [])
+            require(isinstance(entries, list) and all(isinstance(h, str) for h in entries),
+                    "Liste de domaines invalide")
+            hosts.update(h for h in entries if download_domain(h))
+        return frozenset(hosts)
+    except (OSError, HTTPException, ValueError, RecursionError):
+        return frozenset()
+
+
+def check_url(url, *, table=False):
     address = urlsplit(url)
-    require(address.scheme == "https" and address.netloc in HOSTS, "Hôte Hugging Face inattendu")
+    host = address.netloc
+    require(address.scheme == "https" and
+            (host in HOSTS or (table and download_domain(host) and host in listed_hosts())),
+            "Hôte Hugging Face inattendu")
 
 
 class HubRedirects(urllib.request.HTTPRedirectHandler):
+    def __init__(self, *, table=False):
+        super().__init__()
+        self.table = table
+
     max_redirections = 5
     max_repeats = 2
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        check_url(newurl)
+        check_url(newurl, table=self.table)
         # urllib lit entièrement le corps intermédiaire avant de suivre le lien.
         require(len(fp.read(65_537)) <= 65_536, "Redirection trop volumineuse")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def open_hub(url, timeout):
+def open_hub(url, timeout, *, table=False):
     check_url(url)
     try:
-        return urllib.request.build_opener(HubRedirects()).open(url, timeout=timeout)
+        return urllib.request.build_opener(HubRedirects(table=table)).open(url, timeout=timeout)
     except (OSError, HTTPException, ValueError):
         raise ValueError("Lecture Hugging Face interrompue") from None
 
@@ -138,8 +183,8 @@ def fetch(source, path):
     remote_only()
     source.validate(source.date)
     url = f"{HUB}/resolve/{source.revision}/{TABLE}"
-    with open_hub(url, timeout=100) as response, path.open("xb") as out:
-        check_url(response.url)
+    with open_hub(url, timeout=100, table=True) as response, path.open("xb") as out:
+        check_url(response.url, table=True)
         require(response.status == 200, "HTTP")
         while True:
             block = response.read(min(BLOCK, source.size - out.tell() + 1))
