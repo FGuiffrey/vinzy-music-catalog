@@ -1,4 +1,4 @@
-"""Chemin récurrent du dépôt dédié. Aucune suppression, aucun remplacement."""
+"""Chemin récurrent du dépôt dédié. Conservation du socle et des trois dernières éditions."""
 import argparse
 import datetime as dt
 import gzip
@@ -27,7 +27,7 @@ WORKFLOW = REPO + "/.github/workflows/monthly.yml@refs/heads/main"
 def gate(event, publishing):
     require(event.get("GITHUB_REF") == "refs/heads/main" and
             event.get("GITHUB_WORKFLOW_REF") == WORKFLOW and
-            event.get("GITHUB_EVENT_NAME") in ("schedule", "workflow_dispatch"),
+            event.get("GITHUB_EVENT_NAME") in ("schedule", "workflow_dispatch", "push"),
             "Contexte mensuel invalide")
     if publishing:
         require(event["GITHUB_EVENT_NAME"] == "schedule" and
@@ -135,6 +135,12 @@ def releases():
     return [entry for page in pages for entry in page]
 
 
+def notes(info):
+    return (f"Années originales Discogs, {info['known']} années renseignées. "
+                 f"[Source](https://huggingface.co/datasets/tompipe/discogs/tree/{info['origin']['revision']}/data/masters). "
+                 "[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).")
+
+
 def inspect(entries, info, previous_tag, commit):
     tag = "years-v1-" + info["date"]
     published = []
@@ -154,6 +160,9 @@ def inspect(entries, info, previous_tag, commit):
         return None
     draft = drafts[0]
     require(draft["prerelease"] is False and draft["target_commitish"] == commit and
+            draft.get("author", {}).get("login") == "github-actions[bot]" and
+            draft.get("name") == "Vinzy " + info["date"] and
+            (draft.get("body") or "").rstrip() == notes(info) and
             type(draft["id"]) is int and draft["id"] > 0, "Autre brouillon")
     return draft
 
@@ -181,11 +190,8 @@ def publish(folder, info, previous_tag, commit):
 
     entry = current()
     if entry is None:
-        notes = (f"Années originales Discogs, {info['known']} années renseignées. "
-                 f"[Source](https://huggingface.co/datasets/tompipe/discogs/tree/{info['origin']['revision']}/data/masters). "
-                 "[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).")
         gh("release", "create", tag, "--repo", REPO, "--draft", "--target", commit,
-           "--title", "Vinzy " + info["date"], "--notes", notes)
+           "--title", "Vinzy " + info["date"], "--notes", notes(info))
         entry = current()
     require(entry is not None, "Brouillon introuvable")
     missing = check_assets(entry, folder)
@@ -240,28 +246,70 @@ def retention_plan(entries, current, protected, verify):
     return dict(keep=sorted(keep), review=sorted(stable - keep))
 
 
-def audit_retention(folder):
+def prune_one(entries, current, report, verify):
+    """Une seule ancienne édition automatisée, contrôlée à nouveau juste avant retrait."""
+    gate(os.environ, True)
+    require(os.getenv("CATALOG_CLEANUP") == "enabled", "Retrait désactivé")
+    if not report["review"]:
+        return
+    tag = report["review"][0]
+    matches = [e for e in entries if e["tag_name"] == tag]
+    require(len(matches) == 1 and tag > "years-v1-" + BASE_DATE and
+            tag < sorted(report["keep"])[-3], "Retrait ambigu")
+    candidate = matches[0]
+    ident = candidate["id"]
+    require(type(ident) is int and ident > 0 and
+            candidate["author"]["login"] == "github-actions[bot]" and
+            candidate["name"] == "Vinzy " + tag[-8:] and not candidate.get("immutable"),
+            "Édition non gérée")
+    path = verify(tag)
+    require(not check_assets(candidate, path), "Fichiers incomplets")
+    def fingerprint(rows):
+        return sorted((e["id"], e["tag_name"], e["draft"], e["prerelease"], e["updated_at"],
+                       sorted((a["id"], a["name"], a["size"], a["state"]) for a in e["assets"]))
+                      for e in rows)
+    require(fingerprint(releases()) == fingerprint(entries), "Historique modifié")
+    require(release_files(json.loads(gh("api", BASE + "/latest")))[0] == current,
+            "Dernière édition modifiée")
+    endpoint = f"{BASE}/{ident}"
+    fresh = json.loads(gh("api", endpoint))
+    require(release_files(fresh)[0] == tag and fingerprint([fresh]) == fingerprint([candidate])
+            and fresh["author"] == candidate["author"] and fresh["name"] == candidate["name"],
+            "Édition modifiée")
+    gh("api", "--method", "DELETE", endpoint)
+    require(fingerprint(releases()) == fingerprint([e for e in entries if e["id"] != ident]),
+            "Retrait à vérifier")
+    print("Ancienne édition retirée", tag)
+
+
+def audit_retention(folder, cleanup=False):
     with TemporaryDirectory() as work:
         root = Path(work)
         def verify(tag):
             path = download_reference(root / tag, expected_tag=tag)
             if tag == "years-v1-" + BASE_DATE:
                 require(read_checked(path)[0]["index"]["sha256"] == BASE_INDEX, "Socle différent")
+            return path
         tag = "years-v1-" + read_checked(folder)[0]["date"]
-        report = retention_plan(releases(), tag, {"years-v1-" + BASE_DATE}, verify)
+        entries = releases()
+        report = retention_plan(entries, tag, {"years-v1-" + BASE_DATE}, verify)
         print(json.dumps(report, sort_keys=True))
+        if cleanup:
+            prune_one(entries, tag, report, verify)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", choices=("probe", "prepare", "check", "publish", "confirm", "inventory"))
+    parser.add_argument("step", choices=("probe", "prepare", "check", "publish", "confirm", "inventory", "cleanup"))
     parser.add_argument("folder", type=Path)
     args = parser.parse_args()
     hub.remote_only()
-    gate(os.environ, args.step in ("publish", "confirm"))
+    gate(os.environ, args.step in ("publish", "confirm", "cleanup"))
     folder = args.folder
-    if args.step == "inventory":
-        audit_retention(folder)
+    if args.step in ("inventory", "cleanup"):
+        download_reference(folder)
+        compare_public(folder, folder)
+        audit_retention(folder, args.step == "cleanup")
         return
     if args.step in ("probe", "prepare"):
         today = dt.datetime.now(dt.timezone.utc).date()

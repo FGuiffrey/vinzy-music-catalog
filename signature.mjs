@@ -53,7 +53,7 @@ if (mode === 'verify') {
 } else {
   assert.equal(process.env.GITHUB_ACTIONS, 'true')
   assert.equal(process.env.GITHUB_REPOSITORY, 'FGuiffrey/vinzy-music-catalog')
-  checkPayload()
+  if (mode !== 'sign-monthly') checkPayload()
   if (mode === 'test') {
     const pair = generateKeyPairSync('ed25519')
     const proof = sign(null, input, pair.privateKey)
@@ -83,7 +83,7 @@ if (mode === 'verify') {
     delete process.env.CATALOG_SIGNING_KEY
     assert.equal(privateKey.asymmetricKeyType, 'ed25519')
     const proof = sign(null, input, privateKey)
-    validate(publicKey, proof)
+    verifyManifest(publicKey, proof)
     writeFileSync(signature, proof, {flag: 'wx'})
   }
 }

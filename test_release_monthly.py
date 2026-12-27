@@ -160,7 +160,8 @@ class MonthlyRelease(unittest.TestCase):
 
     def stage(self):
         self.entries.append(dict(id=2, tag_name=self.tag, target_commitish="sha", draft=True,
-                                 prerelease=False, assets=[]))
+                                 prerelease=False, name="Vinzy " + self.info["date"],
+                                 author={"login":"github-actions[bot]"}, body=m.notes(self.info), assets=[]))
 
     def put(self, name):
         data = (self.new / name).read_bytes()
@@ -254,8 +255,47 @@ class MonthlyRelease(unittest.TestCase):
 
     def test_later_publication_or_foreign_draft(self):
         self.stage()
-        for change in (dict(target_commitish="other"), dict(prerelease=True),
+        for change in (dict(body="private"), dict(author={"login":"human"}), dict(name="other"),
+                       dict(target_commitish="other"), dict(prerelease=True),
                        dict(draft=False, tag_name="years-v1-20240401")):
             with patch.dict(self.entries[-1], change), self.assertRaises(ValueError):
                 self.publish()
         self.assertTrue(all(cmd[0] == "api" and "PATCH" not in cmd for cmd in self.log))
+
+    @patch.object(m, "BASE_DATE", "20240101")
+    def test_cleanup_rechecks_identity_and_preserves_four_editions(self):
+        rows = [dict(self.old_entry, id=i, updated_at="stable", name=f"Vinzy 2024{i:02}01",
+                     author={"login": "github-actions[bot]"}, tag_name=f"years-v1-2024{i:02}01",
+                     assets=[dict(a, id=j+1) for j,a in enumerate(self.old_entry["assets"])])
+                for i in range(1, 7)]
+        current = rows[-1]["tag_name"]
+        plan = m.retention_plan(rows, current, [rows[0]["tag_name"]], lambda tag: None)
+        env = dict(GITHUB_REF="refs/heads/main", GITHUB_WORKFLOW_REF=m.WORKFLOW,
+                   GITHUB_EVENT_NAME="schedule", CATALOG_MODE="publish", CATALOG_CLEANUP="enabled")
+        def clean():
+            m.prune_one(rows, current, plan, lambda tag: self.new)
+        with patch.dict(os.environ, env), patch.object(m, "check_assets", return_value=set()), \
+                patch.object(m, "gh") as api, patch.object(m, "releases") as inventory:
+            for field, value in [("GITHUB_EVENT_NAME","push"),("GITHUB_EVENT_NAME","workflow_dispatch"),
+                                 ("CATALOG_MODE","check"),("CATALOG_CLEANUP","off")]:
+                with patch.dict(os.environ, {field:value}), self.assertRaises(ValueError):
+                    clean()
+            for change in (dict(immutable=True), dict(author={"login":"other"}), dict(name="manual")):
+                with patch.dict(rows[1], change), self.assertRaises(ValueError):
+                    clean()
+            inventory.return_value = rows[:-1]
+            with self.assertRaises(ValueError):
+                clean()
+            api.assert_not_called()
+            inventory.return_value = rows
+            api.return_value = json.dumps(rows[1])
+            with self.assertRaises(ValueError):
+                clean()
+            api.side_effect = [json.dumps(rows[-1]),json.dumps(dict(rows[1],id=99))]
+            with self.assertRaises(ValueError):
+                clean()
+            self.assertFalse(any("DELETE" in c.args for c in api.call_args_list))
+            inventory.side_effect = [rows, rows[:1]+rows[2:]]
+            api.side_effect = [json.dumps(rows[-1]),json.dumps(rows[1]),b""]
+            clean()
+            api.assert_called_with("api","--method","DELETE",m.BASE+"/2")

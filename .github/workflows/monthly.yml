@@ -1,0 +1,202 @@
+name: Édition mensuelle des années
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/monthly.yml']
+  workflow_dispatch:
+  schedule:
+    - cron: '37 5 * * 1,4'
+permissions: {}
+concurrency:
+  group: vinzy-years-monthly
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: >-
+      github.repository == 'FGuiffrey/vinzy-music-catalog' &&
+      github.event.repository.private == false && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'schedule' || vars.CATALOG_MODE == 'check' || (vars.CATALOG_MODE == '' || vars.CATALOG_MODE == 'publish'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      key: ${{ steps.transfer.outputs.key }}
+      status: ${{ steps.probe.outputs.status }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Vérifier la disponibilité sans télécharger la table
+        id: probe
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python3 -B release_monthly.py probe "$RUNNER_TEMP/edition"
+      - run: python3 -B -m unittest -v
+        if: steps.probe.outputs.status == 'ready' || github.event_name != 'schedule'
+      - name: Construire sans accès en écriture ni signature
+        if: steps.probe.outputs.status == 'ready'
+        id: build
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          python3 -m pip install --no-cache-dir --only-binary=:all: pyarrow==21.0.0
+          python3 -B release_monthly.py prepare "$RUNNER_TEMP/edition"
+      - name: Vérifier aussi les essais sans diffusion
+        if: steps.build.outputs.status == 'ready'
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python3 -B release_monthly.py check "$RUNNER_TEMP/edition"
+      - id: transfer
+        if: >-
+          steps.build.outputs.status == 'ready' && github.event_name == 'schedule' &&
+          (vars.CATALOG_MODE == '' || vars.CATALOG_MODE == 'publish')
+        run: echo "key=vinzy-yrs-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        if: steps.transfer.outputs.key != ''
+        with:
+          key: ${{ steps.transfer.outputs.key }}
+          path: ${{ runner.temp }}/edition
+
+  validate:
+    needs: prepare
+    if: needs.prepare.outputs.key != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      manifest: ${{ steps.checked.outputs.manifest }}
+      payload: ${{ steps.encoded.outputs.payload }}
+    steps:
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        id: restore
+        with:
+          key: ${{ needs.prepare.outputs.key }}
+          path: ${{ runner.temp }}/edition
+          fail-on-cache-miss: true
+      - run: test "${{ steps.restore.outputs.cache-hit }}" = true
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - id: checked
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: python3 -B release_monthly.py check "$RUNNER_TEMP/edition"
+
+      - run: echo "payload=$(base64 -w0 "$RUNNER_TEMP/edition/manifest.json")" >> "$GITHUB_OUTPUT"
+        id: encoded
+
+  sign:
+    needs: validate
+    if: >-
+      github.event_name == 'schedule' && github.ref == 'refs/heads/main' &&
+      (vars.CATALOG_MODE == '' || vars.CATALOG_MODE == 'publish') && needs.validate.outputs.manifest != ''
+    environment: catalogue-publication
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      proof: ${{ steps.proof.outputs.proof }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Reconstituer uniquement le manifeste
+        env:
+          PAYLOAD: ${{ needs.validate.outputs.payload }}
+        run: |
+          mkdir "$RUNNER_TEMP/sign"
+          printf '%s' "$PAYLOAD" | base64 -d > "$RUNNER_TEMP/sign/manifest.json"
+      - name: Signer uniquement le manifeste contrôlé
+        env:
+          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+          EXPECTED_MANIFEST: ${{ needs.validate.outputs.manifest }}
+          CATALOG_MODE: ${{ vars.CATALOG_MODE || 'publish' }}
+        run: node signature.mjs sign-monthly "$RUNNER_TEMP/sign"
+      - id: proof
+        run: echo "proof=$(base64 -w0 "$RUNNER_TEMP/sign/manifest.sig")" >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: [prepare, validate, sign]
+    if: >-
+      github.event_name == 'schedule' && github.ref == 'refs/heads/main' &&
+      (vars.CATALOG_MODE == '' || vars.CATALOG_MODE == 'publish') && needs.sign.outputs.proof != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        id: restore
+        with:
+          key: ${{ needs.prepare.outputs.key }}
+          path: ${{ runner.temp }}/edition
+          fail-on-cache-miss: true
+      - run: test "${{ steps.restore.outputs.cache-hit }}" = true
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Joindre la signature publique
+        env:
+          PROOF: ${{ needs.sign.outputs.proof }}
+        run: |
+          set -C
+          printf '%s' "$PROOF" | base64 -d > "$RUNNER_TEMP/edition/manifest.sig"
+      - name: Revalider, relire le brouillon puis diffuser
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          CATALOG_MODE: ${{ vars.CATALOG_MODE || 'publish' }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B release_monthly.py publish "$RUNNER_TEMP/edition"
+      - name: Comparer la copie publique sans authentification
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          CATALOG_MODE: ${{ vars.CATALOG_MODE || 'publish' }}
+        run: |
+          for wait in 0 5 15 30; do
+            sleep "$wait"
+            if python3 -B release_monthly.py confirm "$RUNNER_TEMP/edition"; then exit 0; fi
+          done
+          exit 1
+
+  inventory:
+    needs: prepare
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: python3 -B release_monthly.py inventory "$RUNNER_TEMP/public"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+
+  cleanup:
+    needs: [prepare, publish]
+    if: >-
+      !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/main' &&
+      (vars.CATALOG_MODE == '' || vars.CATALOG_MODE == 'publish') &&
+      (vars.CATALOG_CLEANUP == '' || vars.CATALOG_CLEANUP == 'enabled') &&
+      needs.prepare.result == 'success' &&
+      (needs.publish.result == 'success' || needs.prepare.outputs.status == 'current')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - run: python3 -B release_monthly.py cleanup "$RUNNER_TEMP/public"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          CATALOG_MODE: ${{ vars.CATALOG_MODE || 'publish' }}
+          CATALOG_CLEANUP: ${{ vars.CATALOG_CLEANUP || 'enabled' }}
