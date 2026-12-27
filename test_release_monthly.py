@@ -99,6 +99,67 @@ class MonthlyRelease(unittest.TestCase):
             self.assertEqual(m.prepare(dest, dt.date(2024, 4, 6)), "ready")
             self.assertEqual(m.validate(dest, self.old), self.info)
 
+    @patch("builtins.print")
+    def test_recovery_after_four_months(self, _log):
+        confirm = m.compare_public
+        payloads, sources = {}, {}
+        for month in range(2, 6):
+            date = f"2024{month:02d}01"
+            data = rows(1000 + (month - 1) * 13)
+            raw = json.dumps(data).encode()
+            payloads[date] = raw
+            sources[date] = Snapshot(date, "a"*40, len(raw), describe(raw)["sha256"], len(data), "b"*64)
+        dest = self.root / "ready"
+        tags = [dict(name=date) for date in sources]
+        m.hub.latest_after.return_value = sources["20240501"]
+        with (patch.object(m, "download_reference"), patch.object(m, "compare_public"),
+              patch.object(m, "import_signed", lambda session, _: session.install(self.old)),
+              patch.object(m.hub, "read_tags", return_value=tags),
+              patch.object(m.hub, "resolve_tag", lambda date, *_: sources[date]),
+              patch.object(m.hub, "fetch", side_effect=lambda s, path: path.write_bytes(payloads[s.date])) as fetch,
+              patch("monthly.parquet_rows", lambda p: json.loads(p.read_bytes()))):
+            self.assertEqual(m.prepare(dest, dt.date(2024, 5, 6)), "ready")
+            self.assertEqual(fetch.call_count, 4)
+            self.assertIn("croissance du fichier", m.compare(self.old, dest)["alerts"])
+            self.assertEqual(m.validate(dest, self.old)["date"], "20240501")
+            history = dest / "history"
+            self.assertEqual(len(list(history.iterdir())), 3)
+            public = self.root / "public"
+            (dest / m.SIGNATURE).write_bytes(bytes(64))
+            shutil.copytree(dest, public, ignore=shutil.ignore_patterns("history"))
+            self.assertEqual(set(p.name for p in public.iterdir()), set(m.LIMITS))
+            self.assertTrue(m.already_published(public, dest))
+            with patch.object(m, "receive", side_effect=lambda _, url, limit, output, exact:
+                              output.write((public / url.split("/")[-1]).read_bytes())) as receive:
+                confirm(public, dest)
+                self.assertEqual(receive.call_count, 2)
+            (dest / "extra").touch()
+            with self.assertRaises(ValueError):
+                m.already_published(public, dest)
+            (dest / "extra").unlink()
+            (dest / m.SIGNATURE).unlink()
+            tags.pop(1)
+            with self.assertRaises(ValueError):
+                m.validate(dest, self.old)
+            tags.append(dict(name="20240301"))
+            tags.append(dict(name="20240302"))
+            with self.assertRaises(ValueError):
+                m.validate(dest, self.old)
+            tags.pop()
+            middle = history / "20240301" / ASSET
+            middle.write_bytes(b"corrupt")
+            with self.assertRaises(ValueError):
+                m.validate(dest, self.old)
+            shutil.rmtree(history)
+            with self.assertRaises(ValueError):
+                m.validate(dest, self.old)
+
+    def test_bridge_calendar_and_bound(self):
+        self.assertEqual(m.missing_months("20241231", "20250301"), ["202501", "202502"])
+        self.assertEqual(m.missing_months("20241231", "20250101"), [])
+        with self.assertRaises(ValueError):
+            m.missing_months("20241231", "20260101")
+
     def test_source_stuck_on_unchanged_month(self):
         def seed(session, folder):
             session.install(self.old)

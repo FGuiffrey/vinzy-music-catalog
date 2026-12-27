@@ -62,7 +62,7 @@ def extract_table(path, snapshot, reader):
     return raw, stats
 
 
-def trial(session, date, resolve, fetch, read_parquet=None, expected_index=None):
+def trial(session, date, resolve, fetch, read_parquet=None, expected_index=None, bridge=None):
     """Première installation uniquement avec une empreinte de confiance indépendante."""
     target = parse_date(date)
     previous = None
@@ -98,6 +98,10 @@ def trial(session, date, resolve, fetch, read_parquet=None, expected_index=None)
         changes = {}
         if previous:
             report = compare(previous, candidate)
+            if report["alerts"] and bridge:
+                bridge()
+                latest = max(session.valid)
+                report = compare(session.root / latest, candidate)
             if report["alerts"]:
                 return dict(status="retained", phase="quality", alerts=report["alerts"])
             if report["unchanged"]:
