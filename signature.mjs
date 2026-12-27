@@ -60,15 +60,25 @@ if (mode === 'verify') {
     validate(pair.publicKey, proof)
     assert(!verify(null, input, publicKey, proof))
   } else {
-    assert.equal(mode, 'sign')
     assert.equal(process.env.GITHUB_REF, 'refs/heads/main')
-    assert.equal(process.env.GITHUB_EVENT_NAME, 'push')
-    assert.equal(process.env.GITHUB_ACTOR_ID, '22646126')
-    assert.equal(process.env.GITHUB_WORKFLOW_REF,
-      'FGuiffrey/vinzy-music-catalog/.github/workflows/first-release.yml@refs/heads/main')
     const manifest = JSON.parse(input)
-    assert.equal(manifest.date, '20261201')
-    assert.equal(manifest.index.sha256, '8d7ac798a1375c0aa959f149ed43542517f071adcd5211db306072a69f63f02b')
+    if (mode === 'sign-monthly') {
+      assert.equal(process.env.GITHUB_EVENT_NAME, 'schedule')
+      assert.equal(process.env.CATALOG_MODE, 'publish')
+      assert.equal(process.env.GITHUB_WORKFLOW_REF,
+        'FGuiffrey/vinzy-music-catalog/.github/workflows/monthly.yml@refs/heads/main')
+      assert.equal(createHash('sha256').update(input).digest('hex'), process.env.EXPECTED_MANIFEST)
+      assert.match(manifest.date, /^[0-9]{8}$/)
+      assert(manifest.date.slice(0, 6) > '202612')
+    } else {
+      assert.equal(mode, 'sign')
+      assert.equal(process.env.GITHUB_EVENT_NAME, 'push')
+      assert.equal(process.env.GITHUB_ACTOR_ID, '22646126')
+      assert.equal(process.env.GITHUB_WORKFLOW_REF,
+        'FGuiffrey/vinzy-music-catalog/.github/workflows/first-release.yml@refs/heads/main')
+      assert.equal(manifest.date, '20261201')
+      assert.equal(manifest.index.sha256, '8d7ac798a1375c0aa959f149ed43542517f071adcd5211db306072a69f63f02b')
+    }
     const privateKey = createPrivateKey(process.env.CATALOG_SIGNING_KEY)
     delete process.env.CATALOG_SIGNING_KEY
     assert.equal(privateKey.asymmetricKeyType, 'ed25519')

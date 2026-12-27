@@ -241,16 +241,17 @@ class Hub(unittest.TestCase):
         env = dict(GITHUB_ACTIONS="true", GITHUB_REPOSITORY="FGuiffrey/vinzy-music-catalog",
                    RUNNER_ENVIRONMENT="github-hosted")
         with tempfile.TemporaryDirectory() as work, patch.dict(os.environ, env), \
-                patch("urllib.request.urlopen") as network:
+                patch("urllib.request.build_opener") as builder:
+            network = builder.return_value.open
             response = io.BytesIO(b"fixture")
-            response.url = "https://example.invalid"
+            response.url = "https://cas-bridge.xethub.hf.co/fixture"
             response.status = 200
             network.return_value = response
             hub.fetch(source, Path(work) / "table")
             self.assertEqual(network.call_args.args[0], f"{hub.HUB}/resolve/{self.commit}/{hub.TABLE}")
 
     def test_no_network_outside_runner(self):
-        with patch.dict(os.environ, {}, clear=True), patch("urllib.request.urlopen") as network:
+        with patch.dict(os.environ, {}, clear=True), patch("urllib.request.build_opener") as network:
             with self.assertRaises(ValueError):
                 hub.resolve(self.date)
             with self.assertRaises(ValueError):
