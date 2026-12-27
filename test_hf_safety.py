@@ -110,3 +110,63 @@ class RedirectSafety(unittest.TestCase):
         with self.assertRaises(ValueError) as error:
             hub.metadata(hub.API)
         self.assertNotIn("private-temporary-url", str(error.exception))
+
+
+@patch("huggingface.remote_only")
+@patch("urllib.request.build_opener")
+class DirectorySafety(unittest.TestCase):
+    host = "new.eu-2.cdn.hf.co"
+
+    def setUp(self):
+        hub.listed_hosts.cache_clear()
+        self.addCleanup(hub.listed_hosts.cache_clear)
+
+    def serve(self, builder, body, url=hub.DIRECTORY):
+        response = io.BytesIO(body)
+        response.url = url
+        response.status = 200
+        builder.return_value.open.return_value = response
+
+    def test_exact_download_domains_only(self, builder, _guard):
+        self.serve(builder, json.dumps(dict(
+            cdnDomains=[self.host, "evil.test", "huggingface.co.evil.test", "*.hf.co"],
+            lfsDomains=["files.huggingface.co", "s3.us-east-1.amazonaws.com"],
+            hubDomains=["admin.hf.co"])).encode())
+        handler = hub.HubRedirects(table=True)
+        request = urllib.request.Request(hub.HUB)
+        for host in (self.host, "files.huggingface.co"):
+            url = "https://" + host + "/table"
+            with self.assertRaises(ValueError):
+                hub.check_url(url)
+            redirect = handler.redirect_request(request, io.BytesIO(), 302, "", {}, url)
+            hub.check_url(redirect.full_url, table=True)
+        for host in ("fake.hf.co", "admin.hf.co", "evil.test", "huggingface.co.evil.test",
+                     "s3.us-east-1.amazonaws.com", self.host + ":443", self.host + ".evil.test",
+                     "user@" + self.host, "127.0.0.1", "x." + self.host, "*.hf.co"):
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                handler.redirect_request(request, io.BytesIO(), 302, "", {}, "https://" + host)
+        with self.assertRaises(ValueError):
+            hub.check_url("http://" + self.host, table=True)
+        builder.return_value.open.assert_called_once_with(hub.DIRECTORY, timeout=10)
+        self.assertIsInstance(builder.call_args.args[0], hub.NoRedirect)
+        with self.assertRaises(ValueError):
+            hub.NoRedirect().redirect_request(request, io.BytesIO(), 302, "", {}, hub.HUB)
+
+    def test_unavailable_directory_keeps_known_routes(self, builder, _guard):
+        valid = json.dumps(dict(cdnDomains=[self.host])).encode()
+        for body in [b"{}", b"{", b'{"cdnDomains":[],"cdnDomains":[]}', b'{"lfsDomains":[3]}',
+                     valid + b" " * hub.DIRECTORY_LIMIT, valid]:
+            hub.listed_hosts.cache_clear()
+            self.serve(builder, body, hub.HUB if body == valid else hub.DIRECTORY)
+            with self.assertRaises(ValueError):
+                hub.check_url("https://" + self.host, table=True)
+        hub.listed_hosts.cache_clear()
+        builder.return_value.open.side_effect = TimeoutError("temporary-url")
+        with self.assertRaises(ValueError) as failure:
+            hub.check_url("https://" + self.host, table=True)
+        self.assertNotIn("temporary-url", str(failure.exception))
+        hub.check_url("https://us.aws.cdn.hf.co/master", table=True)
+
+    def test_known_route_does_not_consult_directory(self, builder, _guard):
+        hub.check_url("https://us.aws.cdn.hf.co/master", table=True)
+        builder.assert_not_called()
